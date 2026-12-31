@@ -6338,7 +6338,7 @@ index 5606341e9..54c351bef 100644
  #include <linux/proc_ns.h>
  
 +/* Report the exact stock MIUI 14.0.8 chopin kernel identity. */
-+#define KSU_STOCK_UTS_RELEASE "4.14.186-B站by吴风数码"
++#define KSU_STOCK_UTS_RELEASE "4.14.186-gaa24d707761c"
 +#define KSU_STOCK_UTS_VERSION "#1 SMP PREEMPT Thu Nov 2 16:13:34 UTC 2023"
 +#define KSU_STOCK_COMPILE_BY "builder"
 +#define KSU_STOCK_COMPILE_HOST "pangu-build-component-vendor-176809-mjwkw-h4m64-542cj"
