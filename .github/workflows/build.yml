@@ -1,0 +1,206 @@
+name: Build chopin 4.14.186 SukiSU-Nova kernel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+  ARCH: arm64
+  DEFCONFIG: chopin_user_defconfig
+  KERNEL_REPO: https://github.com/ChopinKernels/android_kernel_chopin_android_T.git
+  KERNEL_BRANCH: T
+  SUKISU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova.git
+  SUKISU_BRANCH: builtin-new
+  CLANG_REPO: https://github.com/kdrag0n/proton-clang.git
+  CLANG_BRANCH: master
+  ANYKERNEL_REPO: https://github.com/osm0sis/AnyKernel3.git
+  ANYKERNEL_BRANCH: master
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    container:
+      image: ubuntu:22.04
+    env:
+      OUT_DIR: ${{ github.workspace }}/out
+      CLANG_DIR: ${{ github.workspace }}/proton-clang/bin
+    steps:
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl wget git zip unzip \
+            build-essential bc bison flex \
+            libssl-dev libelf-dev libfl-dev \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            python2 python3 \
+            cpio kmod xz-utils zstd lz4 p7zip-full liblz4-tool \
+            libxml2-utils device-tree-compiler
+          ln -sf /usr/bin/python2 /usr/local/bin/python
+          git config --global --add safe.directory '*'
+
+      - name: Checkout build files
+        uses: actions/checkout@v4
+
+      - name: Clone chopin kernel source
+        shell: bash
+        run: |
+          set -eux
+          git clone --depth 1 --single-branch -b "$KERNEL_BRANCH" "$KERNEL_REPO" kernel_src
+          echo "KERNEL_COMMIT=$(git -C kernel_src rev-parse HEAD)" >> "$GITHUB_ENV"
+          head -n 5 kernel_src/Makefile
+
+      - name: Clone Proton Clang
+        shell: bash
+        run: |
+          set -eux
+          git clone --depth 1 --single-branch -b "$CLANG_BRANCH" "$CLANG_REPO" proton-clang
+          echo "$CLANG_DIR" >> "$GITHUB_PATH"
+          "$CLANG_DIR/clang" --version | head -n 3
+
+      - name: Integrate SukiSU-Nova
+        shell: bash
+        working-directory: kernel_src
+        run: |
+          set -eux
+          rm -rf KernelSU drivers/kernelsu
+          git clone --depth 50 --single-branch -b "$SUKISU_BRANCH" "$SUKISU_REPO" KernelSU
+          echo "SUKISU_COMMIT=$(git -C KernelSU rev-parse HEAD)" >> "$GITHUB_ENV"
+          ln -sf "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
+          ls -ld drivers/kernelsu
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu$/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+          DEF="arch/${ARCH}/configs/${DEFCONFIG}"
+          cat >> "$DEF" <<'EOF'
+
+          # SukiSU-Nova (builtin-new) for non-GKI Linux 4.14
+          CONFIG_KSU=y
+          CONFIG_KSU_TAMPER_SYSCALL_TABLE=y
+          CONFIG_KSU_LSM_SECURITY_HOOKS=y
+          CONFIG_KSU_FEATURE_ADBROOT=y
+          CONFIG_KSU_HOSTSREDIRECT=y
+          CONFIG_KALLSYMS=y
+          CONFIG_KALLSYMS_ALL=y
+          # CONFIG_KPROBES is not set
+          # CONFIG_KSU_SUSFS is not set
+          # CONFIG_KSU_HACK_ARM64_BRANCH_LINK is not set
+          EOF
+
+          sed -i '/^CONFIG_LOCALVERSION/d' "$DEF"
+          echo 'CONFIG_LOCALVERSION="-gaa24d707761c"' >> "$DEF"
+          echo '# CONFIG_LOCALVERSION_AUTO is not set' >> "$DEF"
+          tail -n 20 "$DEF"
+
+      - name: Configure kernel
+        shell: bash
+        working-directory: kernel_src
+        run: |
+          set -eux
+          mkdir -p "$OUT_DIR"
+          export PATH="$CLANG_DIR:$PATH"
+          MAKE_ARGS="O=$OUT_DIR ARCH=$ARCH CC=$CLANG_DIR/clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=$CLANG_DIR/aarch64-linux-gnu- CROSS_COMPILE_ARM32=$CLANG_DIR/arm-linux-gnueabi- LD=$CLANG_DIR/ld.lld AR=$CLANG_DIR/llvm-ar NM=$CLANG_DIR/llvm-nm OBJCOPY=$CLANG_DIR/llvm-objcopy OBJDUMP=$CLANG_DIR/llvm-objdump READELF=$CLANG_DIR/llvm-readelf STRIP=$CLANG_DIR/llvm-strip OBJSIZE=$CLANG_DIR/llvm-size LDGOLD=$CLANG_DIR/aarch64-linux-gnu-ld.gold LLVM_AR=$CLANG_DIR/llvm-ar LLVM_DIS=$CLANG_DIR/llvm-dis"
+          make -j"$(nproc)" $MAKE_ARGS "$DEFCONFIG"
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_|CONFIG_KALLSYMS|# CONFIG_KPROBES|CONFIG_LOCALVERSION)' "$OUT_DIR/.config" | head -n 60
+          grep -q '^CONFIG_KSU=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_KSU_LSM_SECURITY_HOOKS=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_KALLSYMS_ALL=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_LOCALVERSION="-gaa24d707761c"$' "$OUT_DIR/.config"
+
+      - name: Build kernel
+        shell: bash
+        working-directory: kernel_src
+        env:
+          KBUILD_BUILD_USER: builder
+          KBUILD_BUILD_HOST: pangu-build-component-vendor-176809-mjwkw-h4m64-542cj
+          KBUILD_BUILD_TIMESTAMP: "Thu Nov 2 16:13:34 UTC 2023"
+          KBUILD_BUILD_VERSION: "1"
+        run: |
+          set -o pipefail
+          export PATH="$CLANG_DIR:$PATH"
+          MAKE_ARGS="O=$OUT_DIR ARCH=$ARCH CC=$CLANG_DIR/clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=$CLANG_DIR/aarch64-linux-gnu- CROSS_COMPILE_ARM32=$CLANG_DIR/arm-linux-gnueabi- LD=$CLANG_DIR/ld.lld AR=$CLANG_DIR/llvm-ar NM=$CLANG_DIR/llvm-nm OBJCOPY=$CLANG_DIR/llvm-objcopy OBJDUMP=$CLANG_DIR/llvm-objdump READELF=$CLANG_DIR/llvm-readelf STRIP=$CLANG_DIR/llvm-strip OBJSIZE=$CLANG_DIR/llvm-size LDGOLD=$CLANG_DIR/aarch64-linux-gnu-ld.gold LLVM_AR=$CLANG_DIR/llvm-ar LLVM_DIS=$CLANG_DIR/llvm-dis"
+          make -j"$(nproc)" $MAKE_ARGS 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          ls -lh "$OUT_DIR/arch/$ARCH/boot/"
+          test -f "$OUT_DIR/arch/$ARCH/boot/Image"
+          strings "$OUT_DIR/arch/$ARCH/boot/Image" | grep -m1 'Linux version 4.14.186' || true
+
+      - name: Package AnyKernel3
+        shell: bash
+        run: |
+          set -euxo pipefail
+          BOOT_DIR="$OUT_DIR/arch/$ARCH/boot"
+          mkdir -p artifacts
+          if [ -f "$BOOT_DIR/Image.gz" ]; then
+            cp "$BOOT_DIR/Image.gz" artifacts/Image.gz
+          else
+            gzip -9 -c "$BOOT_DIR/Image" > artifacts/Image.gz
+          fi
+          cp "$OUT_DIR/.config" artifacts/kernel.config
+          cp "$GITHUB_WORKSPACE/build.log" artifacts/build.log
+          git clone --depth 1 --single-branch -b "$ANYKERNEL_BRANCH" "$ANYKERNEL_REPO" AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/README.md
+          cp "$GITHUB_WORKSPACE/anykernel.sh" AnyKernel3/anykernel.sh
+          cp artifacts/Image.gz AnyKernel3/Image.gz
+          rm -f AnyKernel3/Image AnyKernel3/Image.gz-dtb
+          (cd AnyKernel3 && zip -q -r9 "$GITHUB_WORKSPACE/artifacts/chopin-4.14.186-sukisu-nova-AnyKernel3.zip" .)
+          {
+            echo "device=chopin"
+            echo "rom=MIUI 14 V14.0.8.0.TKPCNXM (Android 13)"
+            echo "kernel_source=$KERNEL_REPO branch=$KERNEL_BRANCH commit=$KERNEL_COMMIT"
+            echo "sukisu_source=$SUKISU_REPO branch=$SUKISU_BRANCH commit=$SUKISU_COMMIT"
+            echo "kernel_release=4.14.186-gaa24d707761c"
+            echo "hook=CONFIG_KSU_TAMPER_SYSCALL_TABLE + CONFIG_KSU_LSM_SECURITY_HOOKS"
+            echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > artifacts/build-info.txt
+          ls -lh artifacts
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chopin-sukisu-nova-${{ github.run_number }}
+          path: |
+            artifacts/chopin-4.14.186-sukisu-nova-AnyKernel3.zip
+            artifacts/Image.gz
+            artifacts/kernel.config
+            artifacts/build.log
+            artifacts/build-info.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: chopin-sukisu-nova-${{ github.run_number }}
+          name: chopin 4.14.186 SukiSU-Nova #${{ github.run_number }}
+          body: |
+            - 设备：Redmi Note 10 Pro 5G（chopin，MT6891）
+            - 固件：MIUI 14 V14.0.8.0.TKPCNXM / Android 13
+            - 内核：Linux 4.14.186-gaa24d707761c（非 GKI）
+            - 内核源码：ChopinKernels/android_kernel_chopin_android_T（T 分支）
+            - Root：SukiSU-Nova（builtin-new）
+            - Hook：CONFIG_KSU_TAMPER_SYSCALL_TABLE + CONFIG_KSU_LSM_SECURITY_HOOKS
+            - 安装：TWRP 刷入 AnyKernel3 zip；刷前备份 boot
+          files: |
+            artifacts/chopin-4.14.186-sukisu-nova-AnyKernel3.zip
+            artifacts/Image.gz
+            artifacts/kernel.config
+            artifacts/build.log
+            artifacts/build-info.txt
+
+      - name: Build summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### chopin 4.14.186 SukiSU-Nova"
+            echo
+            echo "- kernel commit: $KERNEL_COMMIT"
+            echo "- SukiSU-Nova commit: $SUKISU_COMMIT"
+            echo "- result: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"
