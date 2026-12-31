@@ -26,7 +26,7 @@ jobs:
       image: ubuntu:22.04
     env:
       OUT_DIR: ${{ github.workspace }}/out
-      SHIM_DIR: ${{ github.workspace }}/kbuild-shim
+      SHIM_DIR: /tmp/kbuild-shim
       KSU_DIR: ${{ github.workspace }}/SukiSU-Nova
       KERNEL_DIR: ${{ github.workspace }}/kernel_src
     steps:
@@ -52,6 +52,8 @@ jobs:
             set -- $pair
             ln -sf "/usr/bin/$2" "$SHIM_DIR/$1"
           done
+          "$SHIM_DIR/clang" --version | head -n 1
+          "$SHIM_DIR/ld.lld" --version | head -n 1
           echo "$SHIM_DIR" >> "$GITHUB_PATH"
 
       - name: Checkout build files
