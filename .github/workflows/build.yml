@@ -95,7 +95,7 @@ jobs:
           EOF
 
           sed -i '/^CONFIG_LOCALVERSION/d' "$DEF"
-          echo 'CONFIG_LOCALVERSION="-gaa24d707761c"' >> "$DEF"
+          echo 'CONFIG_LOCALVERSION="-build_QY-12.18"' >> "$DEF"
           echo '# CONFIG_LOCALVERSION_AUTO is not set' >> "$DEF"
           tail -n 20 "$DEF"
 
@@ -113,7 +113,7 @@ jobs:
           grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' "$OUT_DIR/.config"
           grep -q '^CONFIG_KSU_LSM_SECURITY_HOOKS=y$' "$OUT_DIR/.config"
           grep -q '^CONFIG_KALLSYMS_ALL=y$' "$OUT_DIR/.config"
-          grep -q '^CONFIG_LOCALVERSION="-gaa24d707761c"$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_LOCALVERSION="-build_QY-12.18"$' "$OUT_DIR/.config"
 
       - name: Build kernel
         shell: bash
@@ -156,7 +156,7 @@ jobs:
             echo "rom=MIUI 14 V14.0.8.0.TKPCNXM (Android 13)"
             echo "kernel_source=$KERNEL_REPO branch=$KERNEL_BRANCH commit=$KERNEL_COMMIT"
             echo "sukisu_source=$SUKISU_REPO branch=$SUKISU_BRANCH commit=$SUKISU_COMMIT"
-            echo "kernel_release=4.14.186-gaa24d707761c"
+            echo "kernel_release=4.14.186-build_QY-12.18"
             echo "hook=CONFIG_KSU_TAMPER_SYSCALL_TABLE + CONFIG_KSU_LSM_SECURITY_HOOKS"
             echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > artifacts/build-info.txt
@@ -181,7 +181,7 @@ jobs:
           body: |
             - 设备：Redmi Note 10 Pro 5G（chopin，MT6891）
             - 固件：MIUI 14 V14.0.8.0.TKPCNXM / Android 13
-            - 内核：Linux 4.14.186-gaa24d707761c（非 GKI）
+            - 内核：Linux 4.14.186-build_QY-12.18（非 GKI）
             - 内核源码：ChopinKernels/android_kernel_chopin_android_T（T 分支）
             - Root：SukiSU-Nova（builtin-new）
             - Hook：CONFIG_KSU_TAMPER_SYSCALL_TABLE + CONFIG_KSU_LSM_SECURITY_HOOKS
