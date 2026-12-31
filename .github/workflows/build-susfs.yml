@@ -1,0 +1,178 @@
+name: Build chopin 4.14.186 SukiSU-Nova + SUSFS kernel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+  ARCH: arm64
+  KERNEL_REPO: https://github.com/ChopinKernels/android_kernel_chopin_android_T.git
+  KERNEL_BRANCH: T
+  KERNEL_COMMIT: 0647a49c9557faa92b90c4ae188587787226be9e
+  SUKISU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova.git
+  SUKISU_BRANCH: builtin-new
+  SUKISU_COMMIT: 5a3ec4145059ed2c4f22c70a16a28a616e104c33
+  ANYKERNEL_REPO: https://github.com/osm0sis/AnyKernel3.git
+  ANYKERNEL_BRANCH: master
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    container:
+      image: ubuntu:22.04
+    env:
+      OUT_DIR: ${{ github.workspace }}/out
+      SHIM_DIR: ${{ github.workspace }}/kbuild-shim
+      KSU_DIR: ${{ github.workspace }}/SukiSU-Nova
+      KERNEL_DIR: ${{ github.workspace }}/kernel_src
+    steps:
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl wget git zip unzip \
+            build-essential bc bison flex \
+            libssl-dev libelf-dev libfl-dev \
+            clang-13 lld-13 llvm-13 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            python3 python2 \
+            cpio kmod xz-utils zstd lz4 p7zip-full liblz4-tool \
+            libxml2-utils device-tree-compiler ccache
+          ln -sf /usr/bin/python2 /usr/local/bin/python
+          git config --global --add safe.directory '*'
+          mkdir -p "$SHIM_DIR"
+          for pair in "clang clang-13" "ld.lld ld.lld-13" "llvm-ar llvm-ar-13" "llvm-nm llvm-nm-13" "llvm-objcopy llvm-objcopy-13" "llvm-objdump llvm-objdump-13" "llvm-strip llvm-strip-13" "llvm-readelf llvm-readelf-13"; do
+            set -- $pair
+            ln -sf "/usr/bin/$2" "$SHIM_DIR/$1"
+          done
+          echo "$SHIM_DIR" >> "$GITHUB_PATH"
+
+      - name: Checkout build files
+        uses: actions/checkout@v4
+
+      - name: Clone kernel source
+        shell: bash
+        run: |
+          set -eux
+          git clone --depth 1 --single-branch -b "$KERNEL_BRANCH" "$KERNEL_REPO" "$KERNEL_DIR"
+          actual=$(git -C "$KERNEL_DIR" rev-parse HEAD)
+          echo "KERNEL_ACTUAL_COMMIT=$actual" >> "$GITHUB_ENV"
+          echo "kernel commit: $actual (expected $KERNEL_COMMIT)"
+
+      - name: Clone SukiSU-Nova
+        shell: bash
+        run: |
+          set -eux
+          git clone --depth 1 --single-branch -b "$SUKISU_BRANCH" "$SUKISU_REPO" "$KSU_DIR"
+          actual=$(git -C "$KSU_DIR" rev-parse HEAD)
+          echo "SUKISU_ACTUAL_COMMIT=$actual" >> "$GITHUB_ENV"
+          echo "SukiSU-Nova commit: $actual (expected $SUKISU_COMMIT)"
+
+      - name: Apply SukiSU-Nova and SUSFS patches
+        shell: bash
+        run: |
+          set -eux
+          git -C "$KSU_DIR" apply "$GITHUB_WORKSPACE/patches/chopin-sukisu-nova.patch"
+          rm -rf "$KERNEL_DIR/drivers/kernelsu"
+          ln -sfn "$KSU_DIR/kernel" "$KERNEL_DIR/drivers/kernelsu"
+          git -C "$KERNEL_DIR" apply "$GITHUB_WORKSPACE/patches/chopin-4.14.186-susfs.patch"
+          ls -ld "$KERNEL_DIR/drivers/kernelsu"
+          grep -n 'CONFIG_KSU_SUSFS' "$KERNEL_DIR/arch/arm64/configs/stock_defconfig" | head -20 || true
+
+      - name: Configure kernel
+        shell: bash
+        working-directory: kernel_src
+        run: |
+          set -eux
+          mkdir -p "$OUT_DIR"
+          export PATH="$SHIM_DIR:$PATH"
+          MAKE_COMMON="O=$OUT_DIR ARCH=$ARCH CC=clang CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- LD=ld.lld STRIP=llvm-strip AS=clang AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump CONFIG_NO_ERROR_ON_MISMATCH=y"
+          make -j"$(nproc)" $MAKE_COMMON stock_defconfig
+          cat "$GITHUB_WORKSPACE/configs/chopin-susfs.fragment" >> "$OUT_DIR/.config"
+          make -j"$(nproc)" $MAKE_COMMON olddefconfig
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_|CONFIG_LOCALVERSION|# CONFIG_KPROBES|CONFIG_MODULE_FORCE_LOAD)' "$OUT_DIR/.config" | head -80
+          grep -q '^CONFIG_KSU=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_KSU_SUSFS=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_KSU_SUSFS_INLINE_HOOK=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_KSU_LSM_SECURITY_HOOKS=y$' "$OUT_DIR/.config"
+          grep -q '^CONFIG_LOCALVERSION="-gaa24d707761c"$' "$OUT_DIR/.config"
+
+      - name: Build kernel
+        shell: bash
+        working-directory: kernel_src
+        run: |
+          set -o pipefail
+          export PATH="$SHIM_DIR:$PATH"
+          export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
+          make -j"$(nproc)" O="$OUT_DIR" ARCH="$ARCH" CC="ccache clang" \
+            CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- \
+            LD=ld.lld STRIP=llvm-strip AS=clang AR=llvm-ar NM=llvm-nm \
+            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
+            CONFIG_NO_ERROR_ON_MISMATCH=y Image.gz 2>&1 | tee "$GITHUB_WORKSPACE/build-susfs.log"
+          ls -lh "$OUT_DIR/arch/$ARCH/boot/"
+          test -f "$OUT_DIR/arch/$ARCH/boot/Image.gz"
+
+      - name: Package AnyKernel3
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p artifacts-susfs
+          cp "$OUT_DIR/arch/$ARCH/boot/Image.gz" artifacts-susfs/Image.gz
+          cp "$OUT_DIR/.config" artifacts-susfs/kernel.config
+          cp "$GITHUB_WORKSPACE/build-susfs.log" artifacts-susfs/build.log
+          git clone --depth 1 --single-branch -b "$ANYKERNEL_BRANCH" "$ANYKERNEL_REPO" AnyKernel3-susfs
+          rm -rf AnyKernel3-susfs/.git AnyKernel3-susfs/README.md
+          cp "$GITHUB_WORKSPACE/anykernel.sh" AnyKernel3-susfs/anykernel.sh
+          cp artifacts-susfs/Image.gz AnyKernel3-susfs/Image.gz
+          rm -f AnyKernel3-susfs/Image AnyKernel3-susfs/Image.gz-dtb
+          (cd AnyKernel3-susfs && zip -q -r9 "$GITHUB_WORKSPACE/artifacts-susfs/chopin-4.14.186-sukisu-nova-susfs-AnyKernel3.zip" .)
+          {
+            echo "device=chopin"
+            echo "rom=MIUI 14 V14.0.8.0.TKPCNXM (Android 13)"
+            echo "kernel_source=$KERNEL_REPO branch=$KERNEL_BRANCH commit=$KERNEL_ACTUAL_COMMIT"
+            echo "sukisu_source=$SUKISU_REPO branch=$SUKISU_BRANCH commit=$SUKISU_ACTUAL_COMMIT"
+            echo "susfs=2.4.0 (chopin-4.14.186-susfs.patch)"
+            echo "kernel_release=4.14.186-gaa24d707761c"
+            echo "hook=CONFIG_KSU_SUSFS + CONFIG_KSU_SUSFS_INLINE_HOOK"
+            echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > artifacts-susfs/build-info.txt
+          ls -lh artifacts-susfs
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chopin-sukisu-nova-susfs-${{ github.run_number }}
+          path: |
+            artifacts-susfs/chopin-4.14.186-sukisu-nova-susfs-AnyKernel3.zip
+            artifacts-susfs/Image.gz
+            artifacts-susfs/kernel.config
+            artifacts-susfs/build.log
+            artifacts-susfs/build-info.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: chopin-sukisu-nova-susfs-${{ github.run_number }}
+          name: chopin 4.14.186 SukiSU-Nova + SUSFS
+          body: |
+            - 设备：Redmi Note 10 Pro 5G（chopin，MT6891）
+            - 固件：MIUI 14 V14.0.8.0.TKPCNXM / Android 13
+            - 内核：Linux 4.14.186-gaa24d707761c
+            - 内核源码：ChopinKernels/android_kernel_chopin_android_T（T 分支）
+            - Root：SukiSU-Nova（builtin-new，5a3ec414）
+            - SUSFS：v2.4.0 4.14 适配补丁 + inline hook
+            - 内核侧 SUSFS 补丁与 SukiSU-Nova 适配补丁来源：wu841756369/chopin-SukiSU-Nova（GPL-2.0）
+            - 安装：TWRP 刷 AnyKernel3 zip；或由该 Image.gz 打包成 boot.img
+          files: |
+            artifacts-susfs/chopin-4.14.186-sukisu-nova-susfs-AnyKernel3.zip
+            artifacts-susfs/Image.gz
+            artifacts-susfs/kernel.config
+            artifacts-susfs/build.log
+            artifacts-susfs/build-info.txt
