@@ -17,7 +17,7 @@
 - `CONFIG_KSU_HOSTSREDIRECT=y`
 - `CONFIG_KALLSYMS=y` / `CONFIG_KALLSYMS_ALL=y`
 - `CONFIG_KPROBES` 关闭
-- 内核版本后缀匹配当前系统：`-build_QY-12.18`
+- 内核版本后缀匹配当前系统：`-gaa24d707761c`
 
 ## 云编译
 
